@@ -1,5 +1,5 @@
 /**
- * Immich Photo of the Day — status bar chip with click-to-popout dialog.
+ * Immich Photo of the Day — status bar chip with click-to-open popover.
  *
  * Backend: ~/.hermes/plugins/immich-photo-day/dashboard/plugin_api.py
  * on the Hermes server (nitro). The chip calls ctx.rest('/pick') which
@@ -8,16 +8,16 @@
  * Install on the machine running the Hermes desktop app (doom):
  *   <hermes home>/plugins/immich-photo-day/desktop/plugin.js
  * then "Reload desktop plugins" from the command palette (Ctrl+K).
+ *
+ * Click opens an attached POPOVER (same surface as the context-meter
+ * panel) instead of a modal dialog — small panel, never blocks the app.
  */
 
 import {
   Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Tip,
   haptic,
   useQuery
@@ -63,7 +63,6 @@ function PhotoChip({ ctx }) {
   const chip = jsx('button', {
     type: 'button',
     className: 'inline-flex h-full items-center px-1',
-    onClick: () => setOpen(true),
     onContextMenu: e => {
       e.preventDefault()
       openInImmich()
@@ -99,68 +98,78 @@ function PhotoChip({ ctx }) {
     })
   })
 
-  return jsxs('span', {
-    className: 'inline-flex h-full items-center',
+  const panel = jsxs('div', {
+    className: 'flex w-full flex-col gap-2',
     children: [
-      jsx(Tip, { label, children: chip }),
-      jsx(Dialog, {
-        open,
-        onOpenChange: setOpen,
-        children: jsx(DialogContent, {
-          className: 'w-[min(72vw,640px)]',
-          children: jsxs('div', {
-            className: 'flex flex-col gap-3',
-            children: [
-              jsx(DialogHeader, {
-                children: jsx(DialogTitle, {
-                  className: 'text-sm',
-                  children: 'immich photo of the day'
-                })
-              }),
-              asset && asset.dateTime
-                ? jsx(DialogDescription, {
-                    children: `${asset.fileName || '(unnamed)'} · ${asset.dateTime.slice(0, 10)}`
-                  })
-                : null,
-              jsx('div', {
-                className: 'rounded-md bg-(--ui-canvas-elevated)',
-                children:
-                  asset && asset.thumbDataUrl
-                    ? jsx('img', {
-                        src: asset.thumbDataUrl,
-                        alt: asset.fileName || 'immich photo',
-                        className: 'max-h-[60vh] w-full object-contain'
-                      })
-                    : jsx('div', {
-                        className: 'flex h-40 items-center justify-center text-xs text-(--ui-text-quaternary)',
-                        children: q.isLoading ? 'loading…' : 'no photo'
-                      })
-              }),
-              jsx(DialogFooter, {
-                children: jsxs('div', {
-                  className: 'flex items-center gap-1.5',
-                  children: [
-                    jsx(Button, {
-                      variant: 'secondary',
-                      size: 'sm',
-                      onClick: reroll,
-                      children: 'reroll'
-                    }),
-                    asset && asset.webUrl
-                      ? jsx(Button, {
-                          variant: 'ghost',
-                          size: 'sm',
-                          onClick: openInImmich,
-                          className: 'ml-auto text-(--ui-accent)',
-                          children: 'open in immich'
-                        })
-                      : null
-                  ]
-                })
-              })
-            ]
+      jsx('div', {
+        className: 'text-[0.6875rem] font-medium text-foreground',
+        children: 'immich photo of the day'
+      }),
+      asset && asset.dateTime
+        ? jsx('div', {
+            className: 'truncate text-[0.6875rem] text-(--ui-text-tertiary)',
+            children: `${asset.fileName || '(unnamed)'} · ${asset.dateTime.slice(0, 10)}`
           })
+        : null,
+      jsx('div', {
+        className: 'rounded-md bg-(--ui-canvas-elevated)',
+        children:
+          asset && asset.thumbDataUrl
+            ? jsx('img', {
+                src: asset.thumbDataUrl,
+                alt: asset.fileName || 'immich photo',
+                className: 'max-h-[60vh] w-full object-contain'
+              })
+            : jsx('div', {
+                className:
+                  'flex h-40 items-center justify-center text-xs text-(--ui-text-quaternary)',
+                children: q.isLoading ? 'loading…' : 'no photo'
+              })
+      }),
+      jsxs('div', {
+        className: 'flex items-center gap-1.5',
+        children: [
+          jsx(Button, {
+            variant: 'secondary',
+            size: 'sm',
+            onClick: reroll,
+            children: 'reroll'
+          }),
+          asset && asset.webUrl
+            ? jsx(Button, {
+                variant: 'ghost',
+                size: 'sm',
+                onClick: openInImmich,
+                className: 'ml-auto text-(--ui-accent)',
+                children: 'open in immich'
+              })
+            : null
+        ]
+      })
+    ]
+  })
+
+  return jsxs(Popover, {
+    open,
+    onOpenChange: setOpen,
+    children: [
+      // Tip must sit INSIDE the Popover root with PopoverTrigger as its
+      // direct child (both asChild slots chain onto the button).
+      jsx(Tip, {
+        label: open ? null : label,
+        children: jsx(PopoverTrigger, {
+          asChild: true,
+          children: chip
         })
+      }),
+      jsx(PopoverContent, {
+        side: 'top',
+        align: 'end',
+        // Close ONLY on an outside click (plus Escape / chip toggle).
+        onOpenAutoFocus: e => e.preventDefault(),
+        onFocusOutside: e => e.preventDefault(),
+        'aria-label': 'Immich photo of the day',
+        children: panel
       })
     ]
   })
