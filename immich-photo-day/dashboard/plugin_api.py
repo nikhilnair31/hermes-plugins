@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 IMMICH_BASE = os.environ.get("IMMICH_BASE_URL", "http://localhost:2283")
-IMMICH_PUBLIC_BASE = os.environ.get("IMMICH_PUBLIC_URL", "http://100.124.34.102:2283")
+IMMICH_PUBLIC_BASE = os.environ.get("IMMICH_PUBLIC_URL", "https://immich.nik-nitro-server.duckdns.org")
 STATE_FILE = Path(__file__).resolve().parent.parent / "photo-of-the-day.json"
 
 
@@ -72,6 +72,27 @@ def _thumbnail_data_url(asset_id: str) -> str | None:
     return "data:image/webp;base64," + base64.b64encode(raw).decode()
 
 
+def _public_url(url: str | None) -> str:
+    """Rewrite a raw-IP Immich URL (cached by older builds) onto the public NPM host."""
+    if not url or url.startswith(IMMICH_PUBLIC_BASE):
+        return url or ""
+    for old in ("http://100.124.34.102:2283", "http://100.124.34.102"):
+        if url.startswith(old):
+            return IMMICH_PUBLIC_BASE + url[len(old):]
+    return url
+
+
+def _heal_public_url(state: dict) -> None:
+    """Rewrite a cached raw-IP webUrl in place and save the state back."""
+    asset = state.get("asset")
+    if not asset:
+        return
+    fixed = _public_url(asset.get("webUrl"))
+    if fixed != asset.get("webUrl"):
+        asset["webUrl"] = fixed
+        _save_state(state)
+
+
 def _pick_random_image() -> dict | None:
     """Fetch a batch of random assets and pick one image."""
     assets = _immich("/api/search/random", method="POST", body={"count": 100})
@@ -112,10 +133,12 @@ async def pick(force: int = 0):
     """Return today's random photo. Cached per day unless force=1."""
     today = dt.date.today().isoformat()
     state = _load_state()
+    _heal_public_url(state)
     if not force and state.get("date") == today and state.get("asset"):
         return {"date": today, "asset": state["asset"]}
     asset = _pick_random_image()
     if asset is None:
         return {"date": today, "asset": None, "error": "no images found"}
     _save_state({"date": today, "asset": asset})
+    asset["webUrl"] = _public_url(asset.get("webUrl"))
     return {"date": today, "asset": asset}

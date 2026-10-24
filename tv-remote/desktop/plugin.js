@@ -31,15 +31,21 @@ function fmt(sec) {
 function TvChip({ ctx }) {
   const [open, setOpen] = useState(false)
   const [prog, setProg] = useState(null)
+  const [vol, setVol] = useState(null)
+  const [volDraft, setVolDraft] = useState(null)
+  const [volPending, setVolPending] = useState(null)
 
   useEffect(() => {
     if (!open) return
     let dead = false
     const tick = async () => {
-      try {
-        const d = await ctx.rest('/progress')
-        if (!dead) setProg(d)
-      } catch { /* keep last */ }
+      const [d, v] = await Promise.all([
+        ctx.rest('/progress').catch(() => null),
+        ctx.rest('/volume').catch(() => null)
+      ])
+      if (dead) return
+      if (d) setProg(d)
+      if (v && v.ok) setVol(v)
     }
     tick()
     const t = setInterval(tick, 5000)
@@ -88,6 +94,109 @@ function TvChip({ ctx }) {
     }
   }
 
+  // Click-to-seek: clicking the progress bar sends the fraction of the
+  // duration; the backend turns it into DPAD seek bursts on the TV.
+  const [seek, setSeek] = useState(null)
+  const [hoverSec, setHoverSec] = useState(null)
+
+  const fracAt = (e, dur) => {
+    const rect = e.currentTarget.getBoundingClientRect()
+    if (!rect.width) return null
+    const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+    return { frac, sec: Math.round(frac * dur) }
+  }
+
+  const barMove = (dur) => (e) => {
+    if (seek) return
+    const r = fracAt(e, dur)
+    if (r) setHoverSec(r.sec)
+  }
+
+  const doSeek = (dur) => async (e) => {
+    if (seek) return
+    const r = fracAt(e, dur)
+    if (!r) return
+    haptic('tap')
+    setHoverSec(null)
+    setSeek({ sec: r.sec })
+    try {
+      const j = await ctx.rest('/seek', {
+        method: 'POST',
+        body: { fraction: r.frac },
+        timeoutMs: 120000
+      })
+      if (j.ok) {
+        const landed = j.landed_sec != null ? j.landed_sec : r.sec
+        setProg((prev) => prev && prev.ok
+          ? { ...prev, position_sec: landed, percent: Math.round((landed / dur) * 1000) / 10 }
+          : prev)
+      } else {
+        host.notify({ kind: j.busy ? 'info' : 'error', message: j.error || 'Seek failed' })
+      }
+    } catch {
+      host.notify({ kind: 'error', message: 'TV backend unreachable' })
+    } finally {
+      setSeek(null)
+    }
+  }
+
+  // Volume fader: click or drag the bar to set the TV level directly.
+  // The backend sends VOLUME keyevents and self-calibrates units per press.
+  const volAt = (e) => {
+    if (!vol || !vol.ok) return null
+    const rect = e.currentTarget.getBoundingClientRect()
+    if (!rect.width) return null
+    const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
+    return Math.round(frac * (vol.max || 100))
+  }
+
+  const volDownH = (e) => {
+    if (volPending != null || !vol || !vol.ok) return
+    const lv = volAt(e)
+    if (lv == null) return
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* capture optional */ }
+    setVolDraft(lv)
+  }
+
+  const volMoveH = (e) => {
+    if (volDraft == null || volPending != null) return
+    const lv = volAt(e)
+    if (lv != null) setVolDraft(lv)
+  }
+
+  const doVol = async (target) => {
+    setVolPending(target)
+    try {
+      const j = await ctx.rest('/volume', {
+        method: 'POST',
+        body: { level: target },
+        timeoutMs: 120000
+      })
+      if (j.ok) {
+        setVol((prev) => ({
+          ok: true,
+          level: j.level != null ? j.level : target,
+          max: (prev && prev.ok && prev.max) || 100
+        }))
+      } else {
+        host.notify({ kind: j.busy ? 'info' : 'error', message: j.error || 'Volume failed' })
+      }
+    } catch {
+      host.notify({ kind: 'error', message: 'TV backend unreachable' })
+    } finally {
+      setVolPending(null)
+    }
+  }
+
+  const volUpH = () => {
+    if (volDraft == null || volPending != null) return
+    const target = volDraft
+    setVolDraft(null)
+    if (!vol || !vol.ok || target === vol.level) return
+    haptic('tap')
+    doVol(target)
+  }
+
   // Icon control button with a tooltip (the app's Button + Tabler icons).
   const ctl = (tip, onClick, IconCmp, opts) => jsx(Tip, {
     label: tip,
@@ -117,6 +226,18 @@ function TvChip({ ctx }) {
     })
   })
 
+  const durSec = prog && prog.ok && prog.duration_sec ? prog.duration_sec : null
+  const barPct = seek && durSec
+    ? Math.min(100, (seek.sec / durSec) * 100)
+    : (prog && prog.percent) || 0
+  const timeLine = seek
+    ? `seeking to ${fmt(seek.sec)} ...`
+    : hoverSec != null
+      ? `jump to ${fmt(hoverSec)}`
+      : prog && prog.ok
+        ? fmt(prog.position_sec) + (durSec ? ` / ${fmt(durSec)}` : ' \u00b7 length unknown')
+        : ''
+
   const progressBlock = prog && prog.ok && (prog.playing || prog.paused) && jsxs('div', {
     className: 'flex flex-col gap-1.5',
     children: [
@@ -132,15 +253,52 @@ function TvChip({ ctx }) {
         ]
       }),
       jsx('div', {
-        className: 'h-1.5 rounded-full bg-(--ui-surface-secondary) overflow-hidden',
+        className: durSec
+          ? 'h-2 cursor-pointer rounded-full bg-(--ui-surface-secondary) overflow-hidden'
+          : 'h-1.5 rounded-full bg-(--ui-surface-secondary) overflow-hidden',
+        onClick: durSec ? doSeek(durSec) : undefined,
+        onMouseMove: durSec ? barMove(durSec) : undefined,
+        onMouseLeave: durSec ? () => setHoverSec(null) : undefined,
         children: jsx('div', {
           className: 'h-full bg-(--ui-accent) transition-all',
-          style: { width: `${prog.percent || 0}%` }
+          style: { width: `${barPct}%`, opacity: seek ? 0.55 : 1 }
         })
       }),
       jsx('div', {
         className: 'text-xs text-(--ui-text-quaternary)',
-        children: fmt(prog.position_sec) + (prog.duration_sec ? ` / ${fmt(prog.duration_sec)}` : ' · length unknown')
+        children: timeLine
+      })
+    ]
+  })
+
+  const volLevel = volDraft != null
+    ? volDraft
+    : volPending != null
+      ? volPending
+      : vol && vol.ok ? vol.level : null
+  const volPct = vol && vol.ok && volLevel != null
+    ? Math.round((volLevel / (vol.max || 100)) * 100)
+    : 0
+
+  const volumeRow = vol && vol.ok && jsxs('div', {
+    className: 'flex items-center gap-2',
+    children: [
+      jsx('div', {
+        className: 'h-2 flex-1 select-none cursor-pointer rounded-full bg-(--ui-surface-secondary) overflow-hidden',
+        style: { touchAction: 'none' },
+        title: 'Click or drag to set the TV volume',
+        onPointerDown: volDownH,
+        onPointerMove: volMoveH,
+        onPointerUp: volUpH,
+        onPointerLeave: (e) => { if (volDraft != null && !e.buttons) setVolDraft(null) },
+        children: jsx('div', {
+          className: 'h-full bg-(--ui-accent) transition-all',
+          style: { width: `${volPct}%`, opacity: volPending != null ? 0.55 : 1 }
+        })
+      }),
+      jsx('span', {
+        className: 'w-9 text-right text-xs text-(--ui-text-tertiary)',
+        children: `${volPct}%`
       })
     ]
   })
@@ -162,6 +320,7 @@ function TvChip({ ctx }) {
           ctl('Stop', () => press('stop'), icons.StopFilled)
         ]
       }),
+      volumeRow,
       jsxs('div', {
         className: 'flex items-center justify-between',
         children: [
@@ -201,11 +360,10 @@ function TvChip({ ctx }) {
   return jsxs('span', {
     className: 'inline-flex h-full items-center gap-1',
     children: [
-      // pill: play/pause + panel handle - everything else lives in the panel
+      // bare transport buttons, no pill border (matches the context-meter
+      // chip look the user settled on)
       jsx('span', {
-        className:
-          'inline-flex items-center gap-0.5 rounded-full border border-(--ui-stroke-tertiary) ' +
-          'bg-(--ui-surface-secondary) px-0.5 py-0.5 shadow-sm',
+        className: 'inline-flex items-center gap-0.5',
         children: [
           jsx(Tip, {
             label: 'Play / Pause',
@@ -234,6 +392,12 @@ function TvChip({ ctx }) {
               jsx(PopoverContent, {
                 side: 'top',
                 align: 'end',
+                // Close on an outside click (plus chevron toggle / Escape),
+                // same rule as the context-meter panel: the app host fires
+                // focus-outside events on plain mouse movement, so block
+                // that path while keeping real outside clicks working.
+                onOpenAutoFocus: (e) => e.preventDefault(),
+                onFocusOutside: (e) => e.preventDefault(),
                 'aria-label': 'TV remote',
                 children: panel
               })

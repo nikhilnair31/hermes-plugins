@@ -20,6 +20,7 @@ import {
   PopoverTrigger,
   Tip,
   haptic,
+  host,
   useQuery
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -46,7 +47,25 @@ function PhotoChip({ ctx }) {
 
   const openInImmich = () => {
     if (!asset || !asset.webUrl) return
-    // Programmatic anchor click behaves like a real link in Electron.
+    haptic('tap')
+    // The app DENIES every window.open / target=_blank (CVE-2026-70608
+    // hardening), so anchor clicks are dead. Route through the preload's
+    // audited hermesDesktop.openExternal bridge (http/https allowlist).
+    const bridge = window.hermesDesktop
+    if (bridge && typeof bridge.openExternal === 'function') {
+      bridge
+        .openExternal(asset.webUrl)
+        .then(res => {
+          if (res && res.ok === false) {
+            host.notify({ kind: 'error', message: 'Could not open Immich in the browser' })
+          }
+        })
+        .catch(() => {
+          host.notify({ kind: 'error', message: 'Could not open Immich in the browser' })
+        })
+      return
+    }
+    // Fallback for an app build without the bridge.
     const a = document.createElement('a')
     a.href = asset.webUrl
     a.target = '_blank'
