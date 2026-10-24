@@ -17,6 +17,26 @@ Picks a random photo from your local Immich library once per day and shows it in
 
 - Requires `IMMICH_API_KEY` in the dashboard env (`IMMICH_BASE_URL` defaults to `http://localhost:2283`).
 
+### context-meter
+One compact statusbar item that replaces the built-in context usage slab. Shows the
+context percent and the prompt cache percent side by side in a single item, no pill.
+Hover gives the full breakdown.
+
+- `desktop/plugin.js` — statusbar item + hover panel
+
+### voice-enrichment
+Adds prosody and delivery signals to voice input so a transcript carries more than the
+words.
+
+- `desktop/plugin.js` — capture side
+- `dashboard/` — analysis backend
+
+### prosody-toggle
+A desktop-only toggle for the prosody path. Kept local; it is not part of the published
+plugin set.
+
+- `desktop/plugin.js`
+
 ## Install
 
 1. **Backend (dashboard plugin):** copy the plugin folder to `~/.hermes/plugins/<name>/` and add `<name>` to `plugins.enabled` in `~/.hermes/config.yaml`. Restart the dashboard.
