@@ -252,14 +252,33 @@ LAUNCH_APPS = {
     "launch_smarttube": ("org.smarttube.stable", "SmartTube"),
 }
 
-# Settings has no launcher entry point, and the activity name differs between
-# Fire OS versions, so try the intent action first (model-agnostic) and then the
-# two known component names. The first one that starts wins.
-SETTINGS_LAUNCHERS = [
-    ["start", "-a", "android.settings.SETTINGS"],
-    ["start", "-n", "com.amazon.tv.launcher/.ui.MainSettingsActivity"],
-    ["start", "-n", "com.amazon.tv.launcher/.ui.SettingsActivity"],
+# Settings has no launcher entry point, and the plain
+# `android.settings.SETTINGS` intent opens Android's "Complete action using"
+# chooser on a Fire TV: three handlers exist (Amazon's real settings, a
+# compliance dummy, and a sideloaded launcher-manager helper). So the target
+# component is queried from the device and started directly; these are the
+# fallbacks when the query comes back empty.
+SETTINGS_FALLBACKS = [
+    "com.amazon.tv.launcher/.ui.SettingsActivity",
+    "com.amazon.tv.launcher/.ui.MainSettingsActivity",
 ]
+
+
+def _query_settings_components() -> list[str]:
+    """Activities that handle the SETTINGS intent, Amazon first, dummies last."""
+    out = _adb_shell(
+        "cmd package query-activities --brief -a android.settings.SETTINGS", timeout=10
+    )
+    found = re.findall(r"\b([\w.]+\/[\w.$]+)\b", out or "")
+
+    def rank(component: str) -> int:
+        pkg, _, act = component.partition("/")
+        score = 0 if pkg.startswith("com.amazon") else 2
+        if "dummy" in act.lower() or "compliance" in act.lower():
+            score += 4
+        return score
+
+    return sorted(dict.fromkeys(found), key=rank)
 
 
 class PressBody(BaseModel):
@@ -470,9 +489,10 @@ async def press(body: PressBody) -> dict:
             res = await _wake_tv()
             if not res.get("woke"):
                 return {"ok": False, "error": res.get("error", "TV unreachable - cannot launch")}
-        for argv in SETTINGS_LAUNCHERS:
-            if _adb_direct(["shell", "am", *argv], timeout=15):
-                return {"ok": True, "detail": "Opening Fire TV Settings"}
+        components = _query_settings_components() or SETTINGS_FALLBACKS
+        for component in components:
+            if _adb_direct(["shell", "am", "start", "-n", component], timeout=15):
+                return {"ok": True, "detail": f"Opening {component}"}
         return {"ok": False, "error": "launch failed - is the TV awake?"}
 
     return {"ok": False, "error": f"unknown action: {action}"}
