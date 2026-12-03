@@ -252,10 +252,14 @@ LAUNCH_APPS = {
     "launch_smarttube": ("org.smarttube.stable", "SmartTube"),
 }
 
-# Exacts component launches (no LAUNCHER category in the manifest).
-DIRECT_LAUNCH = {
-    "launch_settings": ("com.amazon.tv.launcher/.ui.MainSettingsActivity", "Fire TV Settings"),
-}
+# Settings has no launcher entry point, and the activity name differs between
+# Fire OS versions, so try the intent action first (model-agnostic) and then the
+# two known component names. The first one that starts wins.
+SETTINGS_LAUNCHERS = [
+    ["start", "-a", "android.settings.SETTINGS"],
+    ["start", "-n", "com.amazon.tv.launcher/.ui.MainSettingsActivity"],
+    ["start", "-n", "com.amazon.tv.launcher/.ui.SettingsActivity"],
+]
 
 
 class PressBody(BaseModel):
@@ -461,15 +465,15 @@ async def press(body: PressBody) -> dict:
         return await _launch_app(pkg, label)
 
     # Exact-component launches (Settings has no launcher entry point).
-    if action in DIRECT_LAUNCH:
-        component, label = DIRECT_LAUNCH[action]
+    if action == "launch_settings":
         if _wakefulness() != "Awake":
             res = await _wake_tv()
             if not res.get("woke"):
                 return {"ok": False, "error": res.get("error", "TV unreachable - cannot launch")}
-        if not _adb_direct(["shell", "am", "start", "-n", component], timeout=15):
-            return {"ok": False, "error": "launch failed - is the TV awake?"}
-        return {"ok": True, "detail": f"Opening {label}"}
+        for argv in SETTINGS_LAUNCHERS:
+            if _adb_direct(["shell", "am", *argv], timeout=15):
+                return {"ok": True, "detail": "Opening Fire TV Settings"}
+        return {"ok": False, "error": "launch failed - is the TV awake?"}
 
     return {"ok": False, "error": f"unknown action: {action}"}
 

@@ -240,7 +240,8 @@ function TvChip({ ctx }) {
     })
   })
 
-  // App launcher: brand icon in a soft button.
+  // App launcher: brand icon in a soft button. `icon` is a base64 PNG (app
+  // logos) or an SDK icon component (Settings).
   const appBtn = (name, action, icon) => jsx(Tip, {
     label: `Open ${name}`,
     children: jsx(Button, {
@@ -248,12 +249,15 @@ function TvChip({ ctx }) {
       'aria-label': `Open ${name} on the TV`,
       className: 'h-9 w-full border border-(--ui-stroke-secondary)',
       onClick: () => launchPress(action, name),
-      children: jsx('img', {
-        src: `data:image/png;base64,${icon}`,
-        alt: name,
-        draggable: false,
-        className: 'size-7'
-      })
+      children:
+        typeof icon === 'string'
+          ? jsx('img', {
+              src: `data:image/png;base64,${icon}`,
+              alt: name,
+              draggable: false,
+              className: 'size-7'
+            })
+          : jsx(icon, { className: 'size-5' })
     })
   })
 
@@ -464,10 +468,11 @@ function TvChip({ ctx }) {
       }),
       jsx(Separator, {}),
       jsxs('div', {
-        className: 'grid grid-cols-2 gap-2',
+        className: 'grid grid-cols-3 gap-2',
         children: [
           appBtn('Stremio', 'launch_stremio', ICON_STREMIO),
-          appBtn('SmartTube', 'launch_smarttube', ICON_SMARTTUBE)
+          appBtn('SmartTube', 'launch_smarttube', ICON_SMARTTUBE),
+          appBtn('Settings', 'launch_settings', icons.Settings)
         ]
       }),
       jsx('div', {
