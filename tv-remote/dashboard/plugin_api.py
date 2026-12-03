@@ -36,6 +36,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -56,6 +57,33 @@ HASS_URL = os.environ.get("HASS_URL", "http://100.124.34.102:8123")
 FIRETV_ENTITY = os.environ.get("FIRETV_ENTITY", "media_player.fire_tv")
 TV_PLUG_ENTITY = os.environ.get("TV_PLUG_ENTITY", "switch.tv_plug")  # hard-cut lever; /power does not use it
 ADB_HOST = os.environ.get("FIRETV_ADB_HOST", "192.168.1.186:5555")
+
+
+def _resolve_adb() -> str:
+    """Absolute adb path.
+
+    The dashboard runs under systemd, whose PATH does NOT include the Android
+    SDK platform-tools, so a bare "adb" raised FileNotFoundError, got swallowed
+    by the except in _adb_shell/_adb_direct, and every ADB-backed button
+    (app launch, wake, progress, volume) failed with no visible reason.
+    """
+    env = os.environ.get("ADB_BIN")
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("adb")
+    if found:
+        return found
+    for cand in (
+        "/usr/local/bin/adb",
+        str(Path.home() / "Android/Sdk/platform-tools/adb"),
+        "/usr/bin/adb",
+    ):
+        if Path(cand).is_file():
+            return cand
+    return "adb"
+
+
+ADB_BIN = _resolve_adb()
 YTDLP_BIN = os.environ.get("YTDLP_BIN", "/home/nikhil/.local/bin/yt-dlp")
 STATE_FILE = Path(__file__).resolve().parent.parent / "tv-remote-state.json"
 
@@ -115,7 +143,7 @@ def _adb_shell(command: str, timeout: int = 8) -> str:
     """Read-only ADB dump through the server's own adb (no key presses)."""
     try:
         out = subprocess.run(
-            ["adb", "-s", ADB_HOST, "shell", command],
+            [ADB_BIN, "-s", ADB_HOST, "shell", command],
             capture_output=True, text=True, timeout=timeout,
         )
         return out.stdout or ""
@@ -200,7 +228,17 @@ ADB_KEY = {
     "next": 87,
     "prev": 88,
     "mute": 164,
+    # D-pad + select: the exact keycodes the physical remote sends.
+    "dpad_up": 19,
+    "dpad_down": 20,
+    "dpad_left": 21,
+    "dpad_right": 22,
+    "select": 23,
 }
+
+# Navigation keys go straight at the TV in one adb call, so a held direction
+# keeps up with the UI (the seek path already sends DPAD keys this way).
+DPAD_KEYS = {k: ADB_KEY[k] for k in ("dpad_up", "dpad_down", "dpad_left", "dpad_right", "select")}
 
 MEDIA_SERVICES = {
     "play_pause": "media_play_pause",
@@ -401,6 +439,12 @@ async def press(body: PressBody) -> dict:
     # Back/Home: real remote keys, sent as ADB keyevents through HA.
     if action in ("back", "home"):
         return _adb_keyevent(ADB_KEY[action])
+
+    # D-pad + select: direct ADB keyevents, one round trip per press.
+    if action in DPAD_KEYS:
+        if not _send_keys(DPAD_KEYS[action], 1):
+            return {"ok": False, "error": "d-pad key refused - is the TV awake?"}
+        return {"ok": True}
 
     # Volume + mute: ADB keyevents (HA's volume_mute service 500s on Fire TV;
     # keycode 164 toggles mute on the TV itself).
@@ -764,7 +808,7 @@ def _adb_direct(args: list[str], timeout: int = 12) -> bool:
     for attempt in (1, 2):
         try:
             proc = subprocess.run(
-                ["adb", "-s", ADB_HOST, *args], capture_output=True, text=True, timeout=timeout
+                [ADB_BIN, "-s", ADB_HOST, *args], capture_output=True, text=True, timeout=timeout
             )
             if proc.returncode == 0 and "error" not in (proc.stdout or "").lower():
                 return True
@@ -772,7 +816,7 @@ def _adb_direct(args: list[str], timeout: int = 12) -> bool:
             pass
         if attempt == 1:
             try:
-                subprocess.run(["adb", "connect", ADB_HOST], capture_output=True, text=True, timeout=8)
+                subprocess.run([ADB_BIN, "connect", ADB_HOST], capture_output=True, text=True, timeout=8)
             except Exception:  # noqa: BLE001
                 pass
     return False
@@ -782,7 +826,7 @@ async def _wake_tv() -> dict:
     """Wake a sleeping TV: connect if needed, then MENU + HOME."""
     if not _tcp_open():
         try:
-            subprocess.run(["adb", "connect", ADB_HOST], capture_output=True, text=True, timeout=8)
+            subprocess.run([ADB_BIN, "connect", ADB_HOST], capture_output=True, text=True, timeout=8)
         except Exception:  # noqa: BLE001
             pass
     if not _tcp_open():

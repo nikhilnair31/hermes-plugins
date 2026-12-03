@@ -16,7 +16,7 @@ import {
   icons
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const ID = 'tv-remote'
 
@@ -60,6 +60,37 @@ function TvChip({ ctx }) {
     } catch {
       host.notify({ kind: 'error', message: 'TV backend unreachable' })
     }
+  }
+
+  // D-pad key: one POST per physical press. `quiet` skips the toast so a held
+  // direction cannot spam the same error message.
+  const dpadKey = async (action, quiet) => {
+    if (!quiet) haptic('tap')
+    try {
+      const j = await ctx.rest('/press', { method: 'POST', body: { action }, timeoutMs: 12000 })
+      if (!j.ok && !quiet) host.notify({ kind: 'error', message: j.error || 'TV command failed' })
+    } catch {
+      if (!quiet) host.notify({ kind: 'error', message: 'TV backend unreachable' })
+    }
+  }
+
+  // Hold a direction to repeat it, like the real remote.
+  const holdRef = useRef(null)
+  const stopHold = () => {
+    if (holdRef.current) { clearTimeout(holdRef.current); holdRef.current = null }
+  }
+  const holdStart = (action) => () => {
+    stopHold()
+    dpadKey(action)
+    let delay = 420
+    const tick = () => {
+      holdRef.current = setTimeout(() => {
+        dpadKey(action, true)
+        delay = 170
+        tick()
+      }, delay)
+    }
+    holdRef.current = setTimeout(tick, delay)
   }
 
   const powerPress = async () => {
@@ -215,7 +246,7 @@ function TvChip({ ctx }) {
     children: jsx(Button, {
       variant: 'secondary',
       'aria-label': `Open ${name} on the TV`,
-      className: 'h-9 w-full',
+      className: 'h-9 w-full border border-(--ui-stroke-secondary)',
       onClick: () => launchPress(action, name),
       children: jsx('img', {
         src: `data:image/png;base64,${icon}`,
@@ -239,7 +270,7 @@ function TvChip({ ctx }) {
         : ''
 
   const progressBlock = prog && prog.ok && (prog.playing || prog.paused) && jsxs('div', {
-    className: 'flex flex-col gap-1.5',
+    className: 'flex flex-col gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-2',
     children: [
       prog.title ? jsx('div', {
         className: 'truncate text-xs text-(--ui-text-tertiary)',
@@ -254,8 +285,8 @@ function TvChip({ ctx }) {
       }),
       jsx('div', {
         className: durSec
-          ? 'h-2 cursor-pointer rounded-full bg-(--ui-surface-secondary) overflow-hidden'
-          : 'h-1.5 rounded-full bg-(--ui-surface-secondary) overflow-hidden',
+          ? 'h-2 cursor-pointer rounded-full bg-(--ui-stroke-tertiary) overflow-hidden'
+          : 'h-1.5 rounded-full bg-(--ui-stroke-tertiary) overflow-hidden',
         onClick: durSec ? doSeek(durSec) : undefined,
         onMouseMove: durSec ? barMove(durSec) : undefined,
         onMouseLeave: durSec ? () => setHoverSec(null) : undefined,
@@ -281,10 +312,14 @@ function TvChip({ ctx }) {
     : 0
 
   const volumeRow = vol && vol.ok && jsxs('div', {
-    className: 'flex items-center gap-2',
+    className: 'flex items-center gap-2 rounded-md border border-(--ui-stroke-secondary) p-2',
     children: [
+      jsx('span', {
+        className: 'text-xs text-(--ui-text-tertiary)',
+        children: 'Volume'
+      }),
       jsx('div', {
-        className: 'h-2 flex-1 select-none cursor-pointer rounded-full bg-(--ui-surface-secondary) overflow-hidden',
+        className: 'h-2 flex-1 select-none cursor-pointer rounded-full bg-(--ui-stroke-tertiary) overflow-hidden',
         style: { touchAction: 'none' },
         title: 'Click or drag to set the TV volume',
         onPointerDown: volDownH,
@@ -303,6 +338,103 @@ function TvChip({ ctx }) {
     ]
   })
 
+  // Arrow keys drive the D-pad while the panel is open (Enter = OK). A text field
+  // keeps its own cursor, so typing elsewhere is untouched.
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e) => {
+      const t = e.target
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      const map = {
+        ArrowUp: 'dpad_up',
+        ArrowDown: 'dpad_down',
+        ArrowLeft: 'dpad_left',
+        ArrowRight: 'dpad_right',
+        Enter: 'select'
+      }
+      const action = map[e.key]
+      if (!action) return
+      e.preventDefault()
+      dpadKey(action)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+
+  // The remote's cross: hold a direction to repeat it, like the physical remote.
+  // Every cell is 40px so the cross and the three side keys line up as one block.
+  const padBtn = (tip, action, IconCmp) => jsx(Tip, {
+    label: tip,
+    children: jsx(Button, {
+      variant: 'secondary',
+      size: 'icon',
+      'aria-label': tip,
+      className: 'size-10 border border-(--ui-stroke-secondary) p-0',
+      onPointerDown: holdStart(action),
+      onPointerUp: stopHold,
+      onPointerLeave: stopHold,
+      onPointerCancel: stopHold,
+      children: jsx(IconCmp, { className: 'size-4' })
+    })
+  })
+
+  const sideBtn = (tip, onClick, IconCmp) => jsx(Tip, {
+    label: tip,
+    children: jsx(Button, {
+      variant: 'secondary',
+      size: 'icon',
+      'aria-label': tip,
+      className: 'size-10 border border-(--ui-stroke-secondary) p-0',
+      onClick,
+      children: jsx(IconCmp, { className: 'size-4' })
+    })
+  })
+
+  const selectBtn = jsx(Tip, {
+    label: 'Select',
+    children: jsx(Button, {
+      variant: 'secondary',
+      size: 'icon',
+      'aria-label': 'Select',
+      className: 'size-10 border border-(--ui-stroke-secondary) p-0 text-xs font-medium',
+      onPointerDown: holdStart('select'),
+      onPointerUp: stopHold,
+      onPointerLeave: stopHold,
+      onPointerCancel: stopHold,
+      children: 'OK'
+    })
+  })
+
+  const spacer = jsx('span', { className: 'size-10' })
+
+  const dpadBlock = jsxs('div', {
+    className: 'flex items-center justify-between gap-2 rounded-md border border-(--ui-stroke-secondary) p-1.5',
+    children: [
+      jsxs('div', {
+        className: 'grid grid-cols-3 gap-1.5',
+        children: [
+          spacer,
+          padBtn('Up', 'dpad_up', icons.ChevronUp),
+          spacer,
+          padBtn('Left', 'dpad_left', icons.ChevronLeft),
+          selectBtn,
+          padBtn('Right', 'dpad_right', icons.ChevronRight),
+          spacer,
+          padBtn('Down', 'dpad_down', icons.ChevronDown),
+          spacer
+        ]
+      }),
+      jsxs('div', {
+        className: 'flex flex-col gap-1.5',
+        children: [
+          sideBtn('Back', () => press('back'), icons.CornerDownLeft),
+          sideBtn('Home screen', () => press('home'), icons.Monitor),
+          sideBtn('Power on / off', powerPress, icons.Power)
+        ]
+      })
+    ]
+  })
+
   const panel = jsxs('div', {
     className: 'flex flex-col gap-3',
     children: [
@@ -312,7 +444,7 @@ function TvChip({ ctx }) {
       }),
       progressBlock,
       jsxs('div', {
-        className: 'grid grid-cols-4 justify-items-center gap-1.5',
+        className: 'grid grid-cols-4 justify-items-center gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-1.5',
         children: [
           ctl('Previous', () => press('prev'), icons.ChevronLeft),
           ctl('Play / Pause', () => press('play_pause'), ppIcon, { primary: true }),
@@ -321,25 +453,13 @@ function TvChip({ ctx }) {
         ]
       }),
       volumeRow,
+      dpadBlock,
       jsxs('div', {
-        className: 'flex items-center justify-between',
+        className: 'flex items-center justify-center gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-1.5',
         children: [
-          jsxs('div', {
-            className: 'flex items-center gap-1.5',
-            children: [
-              ctl('Volume down', () => press('vol_down'), icons.ChevronDown),
-              ctl('Mute', () => press('mute'), icons.VolumeX),
-              ctl('Volume up', () => press('vol_up'), icons.ChevronDown, { flip: true })
-            ]
-          }),
-          jsxs('div', {
-            className: 'flex items-center gap-1.5',
-            children: [
-              ctl('Back', () => press('back'), icons.CornerDownLeft),
-              ctl('Home', () => press('home'), icons.LayoutDashboard),
-              ctl('Power on / off', powerPress, icons.Power)
-            ]
-          })
+          ctl('Volume down', () => press('vol_down'), icons.ChevronDown),
+          ctl('Mute', () => press('mute'), icons.VolumeX),
+          ctl('Volume up', () => press('vol_up'), icons.ChevronDown, { flip: true })
         ]
       }),
       jsx(Separator, {}),
@@ -352,7 +472,7 @@ function TvChip({ ctx }) {
       }),
       jsx('div', {
         className: 'text-[0.6875rem] text-(--ui-text-quaternary)',
-        children: 'Back/Home go through ADB - the TV must be awake.'
+        children: 'Arrow keys drive the pad while this panel is open.'
       })
     ]
   })
