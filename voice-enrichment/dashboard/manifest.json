@@ -1,0 +1,7 @@
+{
+  "name": "voice-enrichment",
+  "label": "Voice Tags",
+  "description": "Toggle the STT prosody enrichment chain from the statusbar: the [prosody ...] header (volume, rate, pauses, pitch, emphasis), emotion tone tags, and YAMNet event tags.",
+  "version": "0.1.0",
+  "api": "plugin_api.py"
+}
