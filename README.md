@@ -19,8 +19,13 @@ Picks a random photo from your local Immich library once per day and shows it in
 
 ### context-meter
 One compact statusbar item that replaces the built-in context usage slab. Shows the
-context percent and the prompt cache percent side by side in a single item, no pill.
-Hover gives the full breakdown.
+context percent, the prompt cache percent and the session's spend (`$0.058`) side by
+side in a single item, no pill. Hover gives the full breakdown, including the dollar
+figure and whether it is an estimate.
+
+The cost is the same per-session counter `state.db` stores and the sidebar sorts by.
+It needs a gateway that publishes `cost_usd` on the usage tick; against an older
+gateway the chip simply omits the cost group.
 
 - `desktop/plugin.js` — statusbar item + hover panel
 

@@ -2,14 +2,18 @@
  * Context Meter + Prompt Cache — ONE compact statusbar item replacing the
  * built-in "context usage" slab ("~161k/1.3M [████░░░░░░] ~12%" as text).
  *
- *  - context chip:  [box icon][17%][layers icon][94%]  — ONE item, no pill:
- *    context percent + prompt cache percent side by side. Hover shows the
- *    full readout (tokens, cache), click opens the details popover
- *    (segmented per-category bar, legend, tokens).
+ *  - context chip:  [box icon][17%][layers icon][94%][card icon][$0.058]
+ *    — ONE item, no pill: context percent, prompt cache percent, and the
+ *    session's spend side by side. Hover shows the full readout (tokens,
+ *    cache, cost), click opens the details popover (segmented
+ *    per-category bar, legend, tokens, cost).
  *
  * Data: host.state.focusedUsage (same stream the core chip reads) merged
  * with the session.context_breakdown RPC when available (the atom can miss
- * context_* fields right after a resume/draft start).
+ * context_* fields right after a resume/draft start). Cost rides the same
+ * usage tick as `cost_usd` / `cost_status`; it stays hidden until the
+ * backend reports spend, so an old gateway just shows less, never a wrong
+ * dollar figure.
  *
  * The cache side is a traffic light, not a label: flame + green while the
  * prompt cache is live (hover/popover carry the time left), snowflake +
@@ -37,6 +41,15 @@ function fmtTok(n) {
   if (n >= 1e6) return `${trimmed((n / 1e6).toFixed(1))}M`
   if (n >= 1e3) return `${trimmed((n / 1e3).toFixed(1))}k`
   return String(Math.round(n))
+}
+
+// Cents are noise on a single chat: a DeepSeek turn costs fractions of one.
+// Keep 3 decimals under $1 for the chip, 4 for the panel/tooltip, and 2 above
+// a dollar. Zero (fresh session) and absent (backend that does not price it)
+// both render nothing rather than "$0.000".
+function fmtUsd(n, digits) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0.0005) return ''
+  return `$${n.toFixed(n >= 1 ? 2 : digits)}`
 }
 
 // Tone for the percentage text + fallback fill. Only classes that already
@@ -127,6 +140,17 @@ function ContextChip({ ctx }) {
   const cachePct = usage && usage.cache_hit_pct
   const cacheText = Number.isFinite(cachePct) && cachePct > 0 ? `${Math.round(cachePct)}%` : ''
 
+  // Session spend, straight off the usage tick the gateway publishes from the
+  // same per-session counter state.db stores. `estimated` means the pricing
+  // table did the math (not a provider invoice), so the panel says so.
+  const costUsd = usage && typeof usage.cost_usd === 'number' && Number.isFinite(usage.cost_usd)
+    ? usage.cost_usd
+    : undefined
+  const costStatus = (usage && usage.cost_status) || ''
+  const costChip = fmtUsd(costUsd, 3)
+  const costFine = fmtUsd(costUsd, 4)
+  const costSuffix = costStatus === 'estimated' ? ' est' : ''
+
   // Prompt cache traffic light. The deadline comes from the same usage tick as
   // the hit rate; the clock re-checks at the next whole minute and at the
   // deadline, so the chip flips to cold on time with no polling.
@@ -162,7 +186,8 @@ function ContextChip({ ctx }) {
   const cachePart = cacheText || cacheState
     ? ` · cache ${cacheText || '—'}${cacheState ? ` ${cacheState}` : ''}`
     : ''
-  const tipText = `${contextPart}${cachePart}`
+  const costPart = costFine ? ` · cost ${costFine}${costSuffix}` : ''
+  const tipText = `${contextPart}${cachePart}${costPart}`
 
   const cats = (b && b.categories) || []
   const hasCats = cats.length > 0
@@ -251,6 +276,25 @@ function ContextChip({ ctx }) {
         className: `text-[0.6875rem] ${tone.text}`,
         children: `${pctText} of the context window`
       }),
+      // Session spend: the number the sidebar sorts sessions by, so the meter
+      // and the sidebar can never disagree about what this chat cost.
+      ...(costFine
+        ? [
+            jsxs('div', {
+              className: 'flex items-baseline justify-between gap-2 tabular-nums',
+              children: [
+                jsx('span', {
+                  className: 'text-[0.6875rem] text-(--ui-text-tertiary)',
+                  children: 'Session cost'
+                }),
+                jsx('span', {
+                  className: 'text-[0.6875rem] text-(--ui-text-tertiary)',
+                  children: `${costFine}${costSuffix}`
+                })
+              ]
+            })
+          ]
+        : []),
       // Prompt cache: hit rate + live/cold traffic light, same colors as the chip.
       jsx('div', { className: 'h-px w-full bg-(--ui-stroke-tertiary)' }),
       jsxs('div', {
@@ -295,7 +339,16 @@ function ContextChip({ ctx }) {
               jsx('span', {
                 className: `text-[0.6875rem] ${cacheTone || 'text-(--ui-text-tertiary)'}`,
                 children: cacheLabel
-              })
+              }),
+              ...(costChip
+                ? [
+                    jsx(icons.CreditCard, { className: 'size-3 text-(--ui-text-tertiary)' }),
+                    jsx('span', {
+                      className: 'text-[0.6875rem] text-(--ui-text-tertiary)',
+                      children: costChip
+                    })
+                  ]
+                : [])
             ]
           })
         })
